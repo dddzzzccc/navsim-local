@@ -72,4 +72,6 @@ cd navsim-local
 
 ---
 
-就这么简单，祝玩得愉快 🚀！
+- `build_and_run_debug.sh`：单帧静态规划，默认使用esdf插件和jps插件(ddr-opt)， ./build_and_run_debug.sh
+- `run_tmpc_test.sh`：单帧静态规划，默认使用拓扑MPC规划插件(t-mpc), ./run_tmpc_test.sh
+- `build.sh`：动态仿真脚本，使用时执行 ./build.sh local 

@@ -27,7 +27,7 @@
       },
       {
         "name": "EsdfBuilder",
-        "enabled": true,
+        "enabled": false,
         "priority": 90,
         "params": {
           "resolution": 0.1,
@@ -40,7 +40,7 @@
     ]
   },
   "planning": {
-    "primary_planner": "JpsPlanner",
+    "primary_planner": "TMPCPlanner",
     "fallback_planner": "StraightLine",
     "enable_fallback": true,
     "planners": {
@@ -132,12 +132,20 @@
           "hrz_limited": false,
           "hrz_laser_range_dgr": 180.0
         }
+      },
+      "TMPCPlanner": {
+        "verbose": true,
+        "config_dir": "../plugins/planning/t_mpc/algorithm/mpc_planner_jackalsimulator/config",
+        "horizon_steps": 30,
+        "integrator_step": 0.2,
+        "max_obstacles": 30,
+        "n_discs": 1
       }
     }
   },
   "algorithm": {
     "max_computation_time_ms": 25.0,
     "verbose_logging": false,
-    "goal_hold_distance_": 2.0
+    "goal_hold_distance_": 0.5
   }
 }

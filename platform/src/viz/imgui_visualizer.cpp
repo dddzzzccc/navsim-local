@@ -54,11 +54,9 @@ bool ImGuiVisualizer::initialize() {
 
   // 列出所有可用的渲染器
   int num_drivers = SDL_GetNumRenderDrivers();
-  // std::cout << "[ImGuiVisualizer] Available render drivers (" << num_drivers << "):" << std::endl;
   for (int i = 0; i < num_drivers; ++i) {
     SDL_RendererInfo info;
     SDL_GetRenderDriverInfo(i, &info);
-    // std::cout << "  [" << i << "] " << info.name << std::endl;
   }
 
   // 创建 SDL_Renderer（优先使用软件渲染器）
@@ -115,11 +113,6 @@ bool ImGuiVisualizer::initialize() {
   SDL_RendererInfo renderer_info;
   SDL_GetRendererInfo(sdl_renderer_, &renderer_info);
 
-  // std::cout << "[ImGuiVisualizer] ========== Initialized successfully ==========" << std::endl;
-  // std::cout << "[ImGuiVisualizer] Window size: " << config_.window_width << "x" << config_.window_height << std::endl;
-  // std::cout << "[ImGuiVisualizer] Renderer: " << renderer_info.name << std::endl;
-  // std::cout << "[ImGuiVisualizer] Using SDL_Renderer (no OpenGL dependency)" << std::endl;
-
   return true;
 }
 
@@ -167,15 +160,6 @@ void ImGuiVisualizer::beginFrame() {
   ImGui_ImplSDL2_NewFrame();          // 2. 再 SDL2 后端
   ImGui::NewFrame();                   // 3. 最后 ImGui 核心
 
-  // 调试输出
-  // static int frame_count = 0;
-  // if (frame_count++ % 60 == 0) {  // 每 60 帧输出一次
-  //   std::cout << "[Viz] Frame " << frame_count
-  //             << ", Ego: (" << ego_.pose.x << ", " << ego_.pose.y << ")"
-  //             << ", Trajectory: " << trajectory_.size() << " points"
-  //             << ", BEV circles: " << bev_obstacles_.circles.size()
-  //             << std::endl;
-  // }
 }
 
 void ImGuiVisualizer::handleEvents() {
@@ -261,6 +245,38 @@ void ImGuiVisualizer::clearHistoryData() {
   history_time_.clear();
   history_velocity_.clear();
   history_omega_.clear();
+}
+
+void ImGuiVisualizer::clearAllVisualizationData() {
+  // 清空历史数据
+  clearHistoryData();
+
+  // 清空轨迹
+  trajectory_.clear();
+
+  // 清空调试路径
+  debug_paths_.clear();
+  debug_path_names_.clear();
+  debug_path_colors_.clear();
+
+  // 清空近似圆
+  approximation_circles_.clear();
+
+  // 清空障碍物
+  bev_obstacles_.circles.clear();
+  bev_obstacles_.rectangles.clear();
+  bev_obstacles_.polygons.clear();
+  dynamic_obstacles_.clear();
+
+  // 清空规划结果信息
+  has_planning_result_ = false;
+  last_result_summary_.clear();
+  result_info_.clear();
+  result_info_["Status"] = "Waiting for PlanningResult";
+
+  // 清空上下文信息
+  context_info_.clear();
+  context_info_["Status"] = "Waiting for PlanningContext";
 }
 
 void ImGuiVisualizer::drawGoal(const planning::Pose2d& goal) {
@@ -359,6 +375,10 @@ void ImGuiVisualizer::drawDebugPaths(const std::vector<std::vector<planning::Pos
   //               << "): " << paths[i].size() << " points" << std::endl;
   //   }
   // }
+}
+
+void ImGuiVisualizer::drawApproximationCircles(const std::vector<std::tuple<double, double, double>>& circles) {
+  approximation_circles_ = circles;
 }
 
 void ImGuiVisualizer::updatePlanningContext(const planning::PlanningContext& context) {
@@ -509,12 +529,6 @@ void ImGuiVisualizer::renderScene() {
   static int render_count = 0;
   static auto first_render_time = std::chrono::steady_clock::now();
   render_count++;
-
-  if (render_count % 60 == 0) {
-    std::cout << "[Viz] renderScene called #" << render_count
-              << ", has_world_data=" << has_world_data_
-              << ", has_planning_result=" << has_planning_result_ << std::endl;
-  }
 
   // 创建主场景窗口 - 左侧区域
   // 位置：(0, 0)，尺寸：(1190, 850) - 与右侧 Debug Info 面板高度一致，留出 10px 间距
@@ -1213,22 +1227,83 @@ void ImGuiVisualizer::renderScene() {
   }
   }  // 🎨 结束动态障碍物绘制
 
+  // 🎨 4.4 绘制障碍物近似圆（半透明）
+  if (!approximation_circles_.empty() && viz_options_.show_bev_obstacles) {
+    for (const auto& circle_tuple : approximation_circles_) {
+      double x = std::get<0>(circle_tuple);
+      double y = std::get<1>(circle_tuple);
+      double radius = std::get<2>(circle_tuple);
+
+      auto center = worldToScreen(x, y);
+      float screen_radius = radius * config_.pixels_per_meter * view_state_.zoom;
+
+      // 绘制半透明的圆形边界（黄色）
+      draw_list->AddCircle(
+        ImVec2(center.x, center.y),
+        screen_radius,
+        IM_COL32(255, 255, 0, 100),  // 黄色，半透明
+        64,  // 圆形分段数
+        2.0f  // 线宽
+      );
+
+      // 绘制半透明的填充圆（黄色）
+      draw_list->AddCircleFilled(
+        ImVec2(center.x, center.y),
+        screen_radius,
+        IM_COL32(255, 255, 0, 30)  // 黄色，更透明
+      );
+    }
+  }
+
   // 🎨 4.5 绘制调试路径（多阶段显示）
   if (!debug_paths_.empty() && viz_options_.show_debug_paths) {
-    // static int debug_log_count = 0;
-    // if (debug_log_count++ % 60 == 0) {
-    //   std::cout << "[Viz]   Drawing " << debug_paths_.size() << " debug paths" << std::endl;
-    // }
+    // 使用 debug_path_colors_ 如果可用，否则使用默认颜色
+    std::vector<ImU32> path_colors;
+    std::vector<bool> path_dashed;  // Track which paths should be dashed
 
-    // 定义颜色映射和开关状态
-    std::vector<ImU32> path_colors = {
-      IM_COL32(255, 100, 100, 255),  // 红色 - Raw JPS path
-      IM_COL32(100, 255, 100, 255),  // 绿色 - Optimized path
-      IM_COL32(100, 100, 255, 255),  // 蓝色 - Sample trajectory
-      IM_COL32(255, 255, 0, 255),    // 黄色 - MINCO Final (高对比度)
-      IM_COL32(255, 0, 255, 255),    // 洋红色 - MINCO Stage1 (高对比度)
-      IM_COL32(0, 255, 255, 255)     // 青色 - MINCO Stage2 (高对比度)
-    };
+    if (!debug_path_colors_.empty() && debug_path_colors_.size() == debug_paths_.size()) {
+      // Convert color names to ImU32
+      for (const auto& color_name : debug_path_colors_) {
+        bool is_dashed = false;
+        std::string actual_color = color_name;
+
+        // Check for "dashed_" prefix
+        if (color_name.substr(0, 7) == "dashed_") {
+          is_dashed = true;
+          actual_color = color_name.substr(7);  // Remove "dashed_" prefix
+        }
+
+        path_dashed.push_back(is_dashed);
+
+        if (actual_color == "red") {
+          path_colors.push_back(IM_COL32(255, 100, 100, 255));
+        } else if (actual_color == "green") {
+          path_colors.push_back(IM_COL32(100, 255, 100, 255));
+        } else if (actual_color == "blue") {
+          path_colors.push_back(IM_COL32(100, 100, 255, 255));
+        } else if (actual_color == "yellow") {
+          path_colors.push_back(IM_COL32(255, 255, 0, 255));
+        } else if (actual_color == "magenta") {
+          path_colors.push_back(IM_COL32(255, 0, 255, 255));
+        } else if (actual_color == "cyan") {
+          path_colors.push_back(IM_COL32(0, 255, 255, 255));
+        } else if (actual_color == "orange") {
+          path_colors.push_back(IM_COL32(255, 165, 0, 255));
+        } else {
+          path_colors.push_back(IM_COL32(255, 255, 255, 255));  // white
+        }
+      }
+    } else {
+      // Default colors for JPS planner
+      path_colors = {
+        IM_COL32(255, 100, 100, 255),  // 红色 - Raw JPS path
+        IM_COL32(100, 255, 100, 255),  // 绿色 - Optimized path
+        IM_COL32(100, 100, 255, 255),  // 蓝色 - Sample trajectory
+        IM_COL32(255, 255, 0, 255),    // 黄色 - MINCO Final (高对比度)
+        IM_COL32(255, 0, 255, 255),    // 洋红色 - MINCO Stage1 (高对比度)
+        IM_COL32(0, 255, 255, 255)     // 青色 - MINCO Stage2 (高对比度)
+      };
+    }
 
     std::vector<bool> path_enabled = {
       viz_options_.show_raw_jps_path,
@@ -1241,30 +1316,77 @@ void ImGuiVisualizer::renderScene() {
 
     for (size_t path_idx = 0; path_idx < debug_paths_.size(); ++path_idx) {
       // Check if this path should be displayed
-      if (path_idx < path_enabled.size() && !path_enabled[path_idx]) {
+      // For JPS paths (first 6 paths with checkboxes)
+      if (path_idx < path_enabled.size() && path_idx < 6 && !path_enabled[path_idx]) {
         continue;  // Skip this path if its checkbox is unchecked
+      }
+
+      // For TMPC paths, check path name and corresponding option
+      if (path_idx < debug_path_names_.size()) {
+        const std::string& path_name = debug_path_names_[path_idx];
+
+        if (path_name == "Reference Path" && !viz_options_.show_tmpc_reference_path) {
+          continue;
+        } else if (path_name.find("Guidance Path") != std::string::npos && !viz_options_.show_tmpc_guidance_paths) {
+          continue;
+        } else if (path_name.find("MPC Candidate") != std::string::npos && !viz_options_.show_tmpc_mpc_candidates) {
+          continue;
+        } else if (path_name.find("Obstacle") != std::string::npos && path_name.find("Prediction") != std::string::npos && !viz_options_.show_tmpc_obstacle_predictions) {
+          continue;
+        } else if (path_name == "Past Trajectory" && !viz_options_.show_tmpc_past_trajectory) {
+          continue;
+        }
       }
 
       const auto& path = debug_paths_[path_idx];
       if (path.size() < 2) continue;
 
       ImU32 color = path_idx < path_colors.size() ? path_colors[path_idx] : IM_COL32(255, 255, 255, 255);
-      float line_width = 2.0f + path_idx * 0.5f;  // Different line widths
+      bool is_dashed = path_idx < path_dashed.size() ? path_dashed[path_idx] : false;
+      float line_width = 3.0f;  // Use consistent line width
 
       for (size_t i = 1; i < path.size(); ++i) {
         auto p1 = worldToScreen(path[i-1].x, path[i-1].y);
         auto p2 = worldToScreen(path[i].x, path[i].y);
-        draw_list->AddLine(
-          ImVec2(p1.x, p1.y),
-          ImVec2(p2.x, p2.y),
-          color,
-          line_width
-        );
+
+        if (is_dashed) {
+          // Draw dashed line
+          float dash_length = 10.0f;
+          float gap_length = 5.0f;
+          float total_length = std::sqrt((p2.x - p1.x) * (p2.x - p1.x) + (p2.y - p1.y) * (p2.y - p1.y));
+          float dx = (p2.x - p1.x) / total_length;
+          float dy = (p2.y - p1.y) / total_length;
+
+          float current_length = 0.0f;
+          bool drawing = true;
+
+          while (current_length < total_length) {
+            float segment_length = drawing ? dash_length : gap_length;
+            float end_length = std::min(current_length + segment_length, total_length);
+
+            if (drawing) {
+              ImVec2 dash_start(p1.x + dx * current_length, p1.y + dy * current_length);
+              ImVec2 dash_end(p1.x + dx * end_length, p1.y + dy * end_length);
+              draw_list->AddLine(dash_start, dash_end, color, line_width);
+            }
+
+            current_length = end_length;
+            drawing = !drawing;
+          }
+        } else {
+          // Draw solid line
+          draw_list->AddLine(
+            ImVec2(p1.x, p1.y),
+            ImVec2(p2.x, p2.y),
+            color,
+            line_width
+          );
+        }
       }
     }
   }
 
-  // 🎨 5. 绘制规划轨迹（主轨迹 - 青色粗线）
+  // 🎨 5. 绘制规划轨迹（主轨迹 - 绿色高亮加粗）
   if (viz_options_.show_trajectory && trajectory_.size() > 1) {
     static int traj_log_count = 0;
     if (traj_log_count++ % 60 == 0) {
@@ -1288,8 +1410,8 @@ void ImGuiVisualizer::renderScene() {
       draw_list->AddLine(
         ImVec2(p1.x, p1.y),
         ImVec2(p2.x, p2.y),
-        IM_COL32(0, 255, 255, 255),  // 青色
-        3.0f
+        IM_COL32(0, 255, 0, 255),  // 绿色（高亮）
+        5.0f  // 加粗到 5.0f
       );
     }
   }  // 🎨 结束轨迹绘制
@@ -1777,8 +1899,6 @@ void ImGuiVisualizer::renderScene() {
 
         // 退出目标点设置模式
         setGoalSettingMode(false);
-
-        std::cout << "[ImGuiVisualizer] New goal set at: (" << world_x << ", " << world_y << ")" << std::endl;
       }
     }
   }
@@ -1862,7 +1982,6 @@ void ImGuiVisualizer::renderDebugPanel() {
   }
   if (start_clicked) {
     addButtonLog("Start CLICKED (returned true)");
-    std::cout << "[ImGuiVisualizer] Start button clicked!" << std::endl;
     if (sim_start_callback_) {
       sim_start_callback_();
     }
@@ -1891,7 +2010,6 @@ void ImGuiVisualizer::renderDebugPanel() {
   }
   if (pause_clicked) {
     addButtonLog("Pause CLICKED (returned true)");
-    std::cout << "[ImGuiVisualizer] Pause button clicked!" << std::endl;
     if (sim_pause_callback_) {
       sim_pause_callback_();
     }
@@ -1899,7 +2017,6 @@ void ImGuiVisualizer::renderDebugPanel() {
   // 手动触发回调（如果检测到释放）
   if (pause_released && !pause_clicked) {
     addButtonLog("Pause MANUAL TRIGGER");
-    std::cout << "[ImGuiVisualizer] Pause button manually triggered!" << std::endl;
     if (sim_pause_callback_) {
       sim_pause_callback_();
     }
@@ -1928,8 +2045,7 @@ void ImGuiVisualizer::renderDebugPanel() {
   }
   if (reset_clicked) {
     addButtonLog("Reset CLICKED (returned true)");
-    std::cout << "[ImGuiVisualizer] Reset button clicked!" << std::endl;
-    clearHistoryData();  // 清空历史数据
+    clearAllVisualizationData();  // 清空所有可视化数据
     if (sim_reset_callback_) {
       sim_reset_callback_();
     }
@@ -1937,8 +2053,7 @@ void ImGuiVisualizer::renderDebugPanel() {
   // 手动触发回调（如果检测到释放）
   if (reset_released && !reset_clicked) {
     addButtonLog("Reset MANUAL TRIGGER");
-    std::cout << "[ImGuiVisualizer] Reset button manually triggered!" << std::endl;
-    clearHistoryData();  // 清空历史数据
+    clearAllVisualizationData();  // 清空所有可视化数据
     if (sim_reset_callback_) {
       sim_reset_callback_();
     }
@@ -1984,31 +2099,36 @@ void ImGuiVisualizer::renderDebugPanel() {
 
   // 按回车键或点击 Load 按钮都可以加载
   if ((enter_pressed || load_clicked) && strlen(scenario_path_input_) > 0) {
-    std::cout << "[ImGuiVisualizer] Load button clicked or Enter pressed!" << std::endl;
-    std::cout << "[ImGuiVisualizer] Input: " << scenario_path_input_ << std::endl;
-
     // 构建完整路径
     std::string filename = scenario_path_input_;
     std::string full_path;
 
-    // 如果用户输入的是绝对路径或包含路径分隔符，直接使用
-    if (filename[0] == '/' || filename.find("scenarios/") == 0) {
+    // 如果用户输入的是绝对路径，直接使用
+    if (filename[0] == '/') {
       full_path = filename;
-    } else {
-      // 否则，在 scenarios/ 目录下查找（相对于当前工作目录）
-      full_path = "scenarios/" + filename;
+    }
+    // 如果用户输入的已经包含 scenarios/ 或 ../scenarios/，直接使用
+    else if (filename.find("scenarios/") == 0 || filename.find("../scenarios/") == 0) {
+      full_path = filename;
+    }
+    // 否则，在 ../scenarios/ 目录下查找（相对于 build 目录）
+    else {
+      full_path = "../scenarios/" + filename;
+    }
+
+    // 🔧 如果文件名没有 .json 后缀，自动添加
+    if (full_path.find(".json") == std::string::npos) {
+      full_path += ".json";
     }
 
     scenario_path_request_ = full_path;
     has_scenario_load_request_ = true;
-    std::cout << "[ImGuiVisualizer] Scenario load requested: " << scenario_path_request_ << std::endl;
-    std::cout << "[ImGuiVisualizer] has_scenario_load_request_ set to TRUE" << std::endl;
 
     // 添加到按钮日志
     addButtonLog("Load Scenario: " + full_path);
   }
 
-  ImGui::TextColored(ImVec4(0.7f, 0.7f, 0.7f, 1.0f), "Default dir: scenarios/");
+  ImGui::TextColored(ImVec4(0.7f, 0.7f, 0.7f, 1.0f), "Default dir: ../scenarios/");
   ImGui::TextColored(ImVec4(0.7f, 0.7f, 0.7f, 1.0f), "Example: map1.json or map2.json");
   ImGui::Separator();
 
@@ -2282,10 +2402,6 @@ void ImGuiVisualizer::renderLegendPanel() {
   ImGui::SameLine();
   ImGui::TextColored(ImVec4(1.0f, 0.0f, 0.0f, 1.0f), "[Red]");
 
-  ImGui::Checkbox("Show Main Trajectory", &viz_options_.show_trajectory);
-  ImGui::SameLine();
-  ImGui::TextColored(ImVec4(0.0f, 1.0f, 1.0f, 1.0f), "[Cyan - Main Planning Result]");
-
   // Debug paths for JPS planner
   ImGui::Checkbox("Show Debug Paths", &viz_options_.show_debug_paths);
   ImGui::SameLine();
@@ -2317,6 +2433,37 @@ void ImGuiVisualizer::renderLegendPanel() {
     ImGui::SameLine();
     ImGui::TextColored(ImVec4(0.0f, 1.0f, 1.0f, 1.0f), "[Cyan - After Main Optimization]");
   }
+  ImGui::Unindent();
+
+  // TMPC Planner debug paths
+  ImGui::Separator();
+  ImGui::Text("TMPC Planner Paths:");
+  ImGui::Indent();
+
+  ImGui::Checkbox("Main Trajectory (Final)", &viz_options_.show_trajectory);
+  ImGui::SameLine();
+  ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), "[Green - Bold Solid]");
+
+  ImGui::Checkbox("Reference Path", &viz_options_.show_tmpc_reference_path);
+  ImGui::SameLine();
+  ImGui::TextColored(ImVec4(0.4f, 0.4f, 1.0f, 1.0f), "[Blue - Solid]");
+
+  ImGui::Checkbox("Guidance Trajectories", &viz_options_.show_tmpc_guidance_paths);
+  ImGui::SameLine();
+  ImGui::TextColored(ImVec4(0.0f, 1.0f, 1.0f, 1.0f), "[Cyan - Dashed]");
+
+  ImGui::Checkbox("MPC Candidates", &viz_options_.show_tmpc_mpc_candidates);
+  ImGui::SameLine();
+  ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.0f, 1.0f), "[Orange - Solid]");
+
+  ImGui::Checkbox("Obstacle Predictions", &viz_options_.show_tmpc_obstacle_predictions);
+  ImGui::SameLine();
+  ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "[Red - Solid]");
+
+  ImGui::Checkbox("Past Trajectory", &viz_options_.show_tmpc_past_trajectory);
+  ImGui::SameLine();
+  ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.4f, 1.0f), "[Green - Solid]");
+
   ImGui::Unindent();
 
   ImGui::Checkbox("Show BEV Obstacles", &viz_options_.show_bev_obstacles);
@@ -2422,7 +2569,7 @@ void ImGuiVisualizer::renderLegendPanel() {
   if (ImGui::Button("Show All")) {
     viz_options_.show_ego = true;
     viz_options_.show_goal = true;
-    // viz_options_.show_trajectory = true;  // 已移除
+    viz_options_.show_trajectory = true;
     viz_options_.show_debug_paths = true;
     viz_options_.show_raw_jps_path = true;
     viz_options_.show_optimized_path = true;
@@ -2430,6 +2577,11 @@ void ImGuiVisualizer::renderLegendPanel() {
     viz_options_.show_minco_trajectory = true;
     viz_options_.show_minco_stage1_trajectory = true;
     viz_options_.show_minco_stage2_trajectory = true;
+    viz_options_.show_tmpc_reference_path = true;
+    viz_options_.show_tmpc_guidance_paths = true;
+    viz_options_.show_tmpc_mpc_candidates = true;
+    viz_options_.show_tmpc_obstacle_predictions = true;
+    viz_options_.show_tmpc_past_trajectory = true;
     viz_options_.show_bev_obstacles = true;
     viz_options_.show_dynamic_obstacles = true;
     viz_options_.show_occupancy_grid = true;
@@ -2440,7 +2592,7 @@ void ImGuiVisualizer::renderLegendPanel() {
   if (ImGui::Button("Hide All")) {
     viz_options_.show_ego = false;
     viz_options_.show_goal = false;
-    // viz_options_.show_trajectory = false;  // 已移除
+    viz_options_.show_trajectory = false;
     viz_options_.show_debug_paths = false;
     viz_options_.show_raw_jps_path = false;
     viz_options_.show_optimized_path = false;
@@ -2448,6 +2600,11 @@ void ImGuiVisualizer::renderLegendPanel() {
     viz_options_.show_minco_trajectory = false;
     viz_options_.show_minco_stage1_trajectory = false;
     viz_options_.show_minco_stage2_trajectory = false;
+    viz_options_.show_tmpc_reference_path = false;
+    viz_options_.show_tmpc_guidance_paths = false;
+    viz_options_.show_tmpc_mpc_candidates = false;
+    viz_options_.show_tmpc_obstacle_predictions = false;
+    viz_options_.show_tmpc_past_trajectory = false;
     viz_options_.show_bev_obstacles = false;
     viz_options_.show_dynamic_obstacles = false;
     viz_options_.show_occupancy_grid = false;
@@ -2503,7 +2660,6 @@ bool ImGuiVisualizer::hasScenarioLoadRequest(std::string& scenario_path) {
   if (has_scenario_load_request_) {
     scenario_path = scenario_path_request_;
     has_scenario_load_request_ = false;  // 重置标志
-    std::cout << "[ImGuiVisualizer] hasScenarioLoadRequest() returning TRUE, path: " << scenario_path << std::endl;
     return true;
   }
   return false;
